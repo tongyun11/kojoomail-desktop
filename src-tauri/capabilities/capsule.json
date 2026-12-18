@@ -1,0 +1,7 @@
+{
+  "identifier": "capsule",
+  "description": "Desktop mail strip: listen for shared events and resize its own window",
+  "windows": ["capsule"],
+  "permissions": ["core:event:allow-listen","core:event:allow-unlisten","core:window:allow-set-size","core:window:allow-show","core:window:allow-current-monitor",
+    "core:window:allow-outer-position","core:window:allow-set-position","core:window:allow-available-monitors"]
+}

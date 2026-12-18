@@ -8,3 +8,23 @@ tests/e2e/node_modules/
 *.tsbuildinfo
 docs/images/screens/
 docs/images/screens-en/
+
+# Never publish portable mail data, authorizations or local builds.
+data/
+*.db
+*.db-*
+*.sqlite*
+*.eml
+*.kjm-backup
+*.exe
+*.bak
+*.dll
+*.zip
+.env
+.env.*
+*.key
+*.pfx
+*.pem
+*.p12
+*.kjem
+*.kjm-backup*

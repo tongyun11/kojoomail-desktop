@@ -22,6 +22,7 @@ import { GuideSheet } from './views/Guide'
 import UpdateCard from './views/UpdateCard'
 import { LockScreen } from './views/Lock'
 import { getCurrentWindow } from '@tauri-apps/api/window'
+import { emitTo } from '@tauri-apps/api/event'
 import { L } from './lib/i18n'
 
 // 后端开了磨砂玻璃（Windows 11 亚克力）时设的标记：样式据此把窗口底换成透明
@@ -144,6 +145,9 @@ function App() {
   useTheme()
   useBackendEvents()
   useShortcuts(searchRef)
+  useEffect(() => {
+    if (s.ready) emitTo('capsule', 'capsule-refresh').catch(() => {})
+  }, [s.ready, s.accounts, s.settings])
 
   useEffect(() => {
     s.boot().catch(() => {}).finally(() => {

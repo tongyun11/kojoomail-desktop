@@ -41,21 +41,11 @@
         "displayLanguageSelector": false
       }
     },
-    "createUpdaterArtifacts": true,
+    "createUpdaterArtifacts": false,
     "macOS": {
       "signingIdentity": "-",
       "minimumSystemVersion": "11.0"
     }
   },
-  "plugins": {
-    "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDEwM0Y5N0FDMzYwMUY1NzQKUldSMDlRRTJySmMvRUM4cDdiRWc3OXRXM0RWT2JwOXBGUUZhNEgwWnFxTlNqaGN1TWsxeVBpOXYK",
-      "endpoints": [
-        "https://mail.songxxai.com/kojoomail/update/latest.json"
-      ],
-      "windows": {
-        "installMode": "passive"
-      }
-    }
-  }
+  "plugins": {}
 }

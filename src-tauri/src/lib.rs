@@ -170,6 +170,108 @@ fn glass_supported() -> bool {
     false
 }
 
+#[cfg(windows)]
+fn frameless_strip(strip: &tauri::WebviewWindow) {
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    // Tao's undecorated top-level HWND retains WS_CAPTION. When the region or
+    // focus changes DefWindowProc can paint the classic title bar over WebView2.
+    fn style(index: i32, bits: u32) -> u32 {
+        if index == GWL_STYLE.0 {
+            (bits & !WS_OVERLAPPEDWINDOW.0) | WS_POPUP.0
+        } else if index == GWL_EXSTYLE.0 {
+            (bits & !(WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE |
+                WS_EX_DLGMODALFRAME | WS_EX_APPWINDOW | WS_EX_TOPMOST).0) | WS_EX_TOOLWINDOW.0
+        } else { bits }
+    }
+    unsafe extern "system" fn hook(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
+        match msg {
+            WM_STYLECHANGING if lp.0 != 0 => {
+                let s = &mut *(lp.0 as *mut STYLESTRUCT);
+                s.styleNew = style(wp.0 as i32, s.styleNew);
+            }
+            WM_NCPAINT | WM_NCCALCSIZE => return LRESULT(0),
+            WM_NCACTIVATE => return DefSubclassProc(h, msg, wp, LPARAM(-1)),
+            _ => {}
+        }
+        DefSubclassProc(h, msg, wp, lp)
+    }
+    if let Ok(h) = strip.hwnd() {
+        // Called on the window's UI thread, before first show. No global hook.
+        unsafe {
+            let _ = SetWindowSubclass(h, Some(hook), 0x4B43, 0);
+            for index in [GWL_STYLE, GWL_EXSTYLE] {
+                let bits = GetWindowLongW(h, index) as u32;
+                SetWindowLongW(h, index, style(index.0, bits) as i32);
+            }
+            // Start at the bottom of the application stack. Tao's always_on_bottom
+            // keeps the same order when activated, resized, moved, or shown again.
+            let _ = SetWindowPos(h, Some(HWND_BOTTOM), 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn neutral_blur(strip: &tauri::WebviewWindow) {
+    // The default ACCENT_ENABLE_BLURBEHIND flags include a dark system tint.
+    // Request blur alone. The webview draws the translucent neutral backing.
+    #[repr(C)]
+    struct Accent { state: i32, flags: u32, color: u32, animation: i32 }
+    #[repr(C)]
+    struct Attribute { key: i32, value: *mut Accent, size: usize }
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowCompositionAttribute(hwnd: *mut std::ffi::c_void, data: *mut Attribute) -> i32;
+    }
+    if let Ok(hwnd) = strip.hwnd() {
+        // Clip the compositor's blur to the HWND region too. Without 0x10 the
+        // web content is rounded but the blurred backdrop stays rectangular.
+        let mut blur = Accent { state: 3, flags: 0x10, color: 0, animation: 0 };
+        let mut attr = Attribute { key: 19, value: &mut blur, size: std::mem::size_of::<Accent>() };
+        // Both structures and the HWND live through this synchronous call.
+        if unsafe { SetWindowCompositionAttribute(hwnd.0, &mut attr) } == 0 {
+            applog::warn("系统暂不支持邮件小窗背景模糊");
+        }
+    }
+}
+
+#[cfg(windows)]
+fn round_strip(window: &tauri::WebviewWindow) {
+    use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, HGDIOBJ, RGN_OR, SetRectRgn, SetWindowRgn};
+    let (Ok(hwnd), Ok(size), Ok(scale)) = (window.hwnd(), window.outer_size(), window.scale_factor()) else { return };
+    let (w, h) = (size.width as i32, size.height as i32);
+    let radius = (19. * scale).min((w.min(h) / 2) as f64);
+    let rows = radius.ceil() as i32;
+    if rows <= 0 { return; }
+    // A round Win32 region drops partial pixels at the tangent to each side.
+    // Keep every pixel touched by the CSS arc and let WebView2 antialias it.
+    // Each band uses the inner edge of a pixel row, mirrored top and bottom.
+    unsafe {
+        let region = CreateRectRgn(0, rows, w, h - rows);
+        if region.0.is_null() { return; }
+        let band = CreateRectRgn(0, 0, 0, 0);
+        if band.0.is_null() {
+            let _ = DeleteObject(HGDIOBJ(region.0));
+            return;
+        }
+        for y in 0..rows {
+            let dy = (radius - (y + 1) as f64).max(0.);
+            let x = (radius - (radius * radius - dy * dy).sqrt()).floor() as i32;
+            for top in [y, h - y - 1] {
+                let _ = SetRectRgn(band, x, top, w - x, top + 1);
+                let _ = CombineRgn(Some(region), Some(region), Some(band), RGN_OR);
+            }
+        }
+        let _ = DeleteObject(HGDIOBJ(band.0));
+        // Windows owns the region after successful assignment.
+        if SetWindowRgn(hwnd, Some(region), true) == 0 {
+            let _ = DeleteObject(HGDIOBJ(region.0));
+        }
+    }
+}
+
 pub fn show_main(app: &tauri::AppHandle) {
     // 刚关到托盘、还没来得及锁上就又被打开：先锁上再显示
     lock::before_show(app);
@@ -252,7 +354,9 @@ pub fn run() {
     // 读到设置之前先按系统语言：启动失败的弹窗也能看懂；读到设置后按用户选的
     i18n::apply("auto");
     applog::init(&data_dir());
-    let hidden_start = std::env::args().any(|a| a == "--hidden");
+    let mut hidden_start = std::env::args().any(|a| a == "--hidden");
+    let use_capsule = cfg!(windows) && !std::env::args().any(|a| a == "--classic");
+    hidden_start |= use_capsule;
     HIDDEN_START.store(hidden_start, std::sync::atomic::Ordering::Relaxed);
     // 测试实例（KOJOOMAIL_DATA 指定独立数据目录）不做单实例检查，正式版开着也能跑测试
     let test_instance = std::env::var_os("KOJOOMAIL_DATA").is_some_and(|v| !v.is_empty());
@@ -278,7 +382,6 @@ pub fn run() {
     let r = builder
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
         .setup(move |app| {
             let dir = data_dir();
@@ -336,7 +439,11 @@ pub fn run() {
                     ai::catch_up(&c);
                 });
             }
-            update::spawn(app.handle().clone());
+            // Unofficial desktop builds must not switch to the upstream release.
+            if app.config().plugins.0.contains_key("updater") {
+                app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+                update::spawn(app.handle().clone());
+            }
 
             // 点击系统新邮件通知直达对应邮件（#19）；必须在发出任何通知之前注册
             {
@@ -493,6 +600,52 @@ pub fn run() {
             }
             let main = wb.build()?;
             #[cfg(windows)]
+            if use_capsule {
+                // Same process, store, lock and account workers. No second background sync.
+                let create = || -> tauri::Result<()> {
+                    let mut args = String::from(WV_ARGS);
+                    if let Ok(extra) = std::env::var("KOJOOMAIL_WV_ARGS") {
+                        args = format!("{args} {extra}");
+                    }
+                    if let Ok(port) = std::env::var("KOJOOMAIL_CDP_PORT") {
+                        args = format!("{args} --remote-debugging-port={port}");
+                    }
+                    let mut strip = tauri::WebviewWindowBuilder::new(app, "capsule", tauri::WebviewUrl::App("capsule.html".into()))
+                        .title("")
+                        .additional_browser_args(&args)
+                        .inner_size(360., 62.).decorations(false).resizable(false)
+                        .maximizable(false).minimizable(false)
+                        .skip_taskbar(true).always_on_bottom(true).focused(false)
+                        .visible(false).transparent(true).shadow(false);
+                    if test_instance || portable {
+                        strip = strip.data_directory(dir.join("webview"));
+                    }
+                    // Let the desktop supply the hue, without the system acrylic's theme tint.
+                    if glass_supported() {
+                        strip = strip.initialization_script("window.__KJM_GLASS__ = true");
+                    }
+                    if let Some(m) = app.primary_monitor()? {
+                        let a = m.work_area();
+                        let scale = m.scale_factor();
+                        strip = strip.position((a.position.x as f64 + a.size.width as f64)/scale - 378.,
+                                               a.position.y as f64/scale + 18.);
+                    }
+                    let strip = strip.build()?;
+                    frameless_strip(&strip);
+                    round_strip(&strip);
+                    if glass_supported() {
+                        neutral_blur(&strip);
+                    }
+                    Ok(())
+                };
+                if let Err(e) = create() {
+                    applog::warn(&format!("邮件速览创建失败：{e}"));
+                    hidden_start = false;
+                    HIDDEN_START.store(false, std::sync::atomic::Ordering::Relaxed);
+                    show_main(app.handle());
+                }
+            }
+            #[cfg(windows)]
             if let Ok(h) = main.hwnd() {
                 os::keep_size_when_minimized(h.0 as isize);
             }
@@ -569,6 +722,19 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == "capsule" {
+                #[cfg(windows)]
+                if let WindowEvent::Resized(_) = event {
+                    if let Some(strip) = window.app_handle().get_webview_window("capsule") {
+                        round_strip(&strip);
+                    }
+                }
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = tauri::Emitter::emit_to(window, "capsule", "capsule-collapse", ());
+                }
+                return;
+            }
             if let WindowEvent::Focused(true) = event {
                 if let Some(w) = window.app_handle().get_webview_window("main") {
                     sync_scale(&w);
@@ -584,6 +750,8 @@ pub fn run() {
                     if let Some(w) = window.app_handle().get_webview_window("main") {
                         set_low_memory(&w, true);
                     }
+                } else if let Some(strip) = window.app_handle().get_webview_window("capsule") {
+                    let _ = strip.destroy();
                 }
             }
         })

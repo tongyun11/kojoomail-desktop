@@ -56,6 +56,9 @@ fn portable_msg() -> String {
 }
 
 async fn check(app: &AppHandle) -> Result<Option<UpdateInfo>, String> {
+    if !app.config().plugins.0.contains_key("updater") {
+        return Err(crate::i18n::t("桌面修改版请从 tongyun11/kojoomail-desktop 的 Releases 手动下载更新", "Download desktop updates from tongyun11/kojoomail-desktop Releases.").into());
+    }
     if let Some(m) = managed_by() {
         return Err(managed_msg(&m));
     }
@@ -97,6 +100,9 @@ pub async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> 
 /// 返回 Ok(false) 表示已经是最新版（前端直接收起卡片并提示），正常安装重启不会返回
 #[tauri::command]
 pub async fn install_update(app: AppHandle) -> Result<bool, String> {
+    if !app.config().plugins.0.contains_key("updater") {
+        return Err(crate::i18n::t("桌面修改版仅支持手动更新", "This desktop fork uses manual updates.").into());
+    }
     if let Some(m) = managed_by() {
         return Err(managed_msg(&m));
     }
