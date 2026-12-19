@@ -502,7 +502,7 @@ function About() {
   return (
     <>
       <Head title={L('关于', 'About')} lead={L('Kojoo Mail · 非官方桌面修改版', 'Kojoo Mail · Unofficial desktop fork')} />
-      <p className="sub">{L('原作 © Eko 及贡献者。tongyun11 于 2026-12-18 修改。按 AGPL-3.0 可修改、再分发，不提供担保。许可和源码获取方式见程序目录的 LICENSE 和 NOTICE.md。', 'Original © Eko and contributors. Modified by tongyun11 on 2026-12-18. You may modify and redistribute under AGPL-3.0, without warranty. See LICENSE and NOTICE.md beside the executable for terms and source access.')}</p>
+      <p className="sub">{L('原作 © Eko 及贡献者。tongyun11 于 2026-12-19 修改。按 AGPL-3.0 可修改、再分发，不提供担保。许可和源码获取方式见程序目录的 LICENSE 和 NOTICE.md。', 'Original © Eko and contributors. Modified by tongyun11 on 2026-12-19. You may modify and redistribute under AGPL-3.0, without warranty. See LICENSE and NOTICE.md beside the executable for terms and source access.')}</p>
       <div className="group sq">
         <div className="gr"><span className="lbl">{L('版本', 'Version')}</span>
           <div className="row" style={{ gap: 8 }}>

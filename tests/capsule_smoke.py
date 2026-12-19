@@ -66,6 +66,7 @@ with tempfile.TemporaryDirectory(prefix='kojoo-strip-') as temp, sync_playwright
         print('visible after startup',initial,flush=True)
         assert len(initial)==1
         handle=next(iter(initial))
+        assert user.GetForegroundWindow()!=handle, 'widget stole focus at startup'
         # Keep the test fixture away from any real instance in the corner.
         def position():
             def free(x,y):
@@ -98,25 +99,77 @@ with tempfile.TemporaryDirectory(prefix='kojoo-strip-') as temp, sync_playwright
             assert stack.index(handle)<stack.index(shell)
             assert not user.GetWindowLongW(handle,-20)&8
         check_desktop()
-        def check_cover():
+        def check_cover(editing=False):
             import tkinter as tk
             cover=tk.Tk()
             try:
-                cover.geometry(f'245x115+{x+20}+{y+2}')
+                left,top,_,_=visible(proc.pid)[handle]
+                cover.geometry(f'160x115+{left+90}+{top+2}')
+                cover.title('Kojoo test A')
                 cover.configure(bg='#8c4254')
+                other=tk.Toplevel(cover)
+                other.title('Kojoo test B')
+                other.geometry(f'180x115+{left+210}+{top+2}')
                 cover.update()
                 native=user.GetAncestor(cover.winfo_id(),2)
+                second=user.GetAncestor(other.winfo_id(),2)
                 assert not user.GetWindowLongW(native,-20)&8
-                def order():
-                    window=handle
-                    while window and window!=native: window=user.GetWindow(window,3)
-                    assert window==native,'ordinary window covered by mail widget'
-                order()
+                def focus(hwnd):
+                    call('plugin:window|set_focus',label='capsule')
+                    for i in range(60):
+                        cover.update()
+                        strip.wait_for_timeout(30)
+                        if user.GetForegroundWindow()==hwnd:break
+                        if i==10:print('Waiting for focus',hwnd,flush=True)
+                    assert user.GetForegroundWindow()==hwnd, 'test window did not activate'
+                    strip.wait_for_timeout(160)
+                def order(front):
+                    above=set()
+                    window=user.GetWindow(handle,3)
+                    while window:
+                        above.add(window)
+                        window=user.GetWindow(window,3)
+                    assert (native in above,second in above)==(not front,not front), 'wrong stacking order'
+                    assert not user.GetWindowLongW(handle,-20)&8
+                if os.environ.get('KOJOO_TEST_FOCUS') or user.GetForegroundWindow()==handle:
+                    call('show_main',boot=False)
+                    strip.wait_for_timeout(450)
+                    assert user.GetForegroundWindow()!=handle
+                    order(False)
                 user.SetWindowPos(handle,0,0,0,0,0,19)
                 strip.wait_for_timeout(240)
-                order()
+                order(False)
+                # Mouse activation must allow Windows to focus the exposed
+                # card and pass the same click through to the WebView.
+                assert user.SendMessageW(handle,0x21,handle,(0x201<<16)|1)==1
+                if not os.environ.get('KOJOO_TEST_FOCUS'):
+                    call('plugin:window|hide',label='main')
+                    return
+                folded=header.get_attribute('aria-expanded')=='false'
+                focus(handle)
+                order(True)
+                if folded:
+                    header.click(position={'x':24,'y':30})
+                    expect(header).to_have_attribute('aria-expanded','true')
+                    strip.wait_for_timeout(350)
+                    order(True)
+                    header.click()
+                    strip.wait_for_timeout(350)
+                    expect(header).to_have_attribute('aria-expanded','false')
+                    order(True)
+                if editing:
+                    strip.locator('input').last.click()
+                    strip.locator('textarea').click()
+                    expect(strip.locator('textarea')).to_have_value('unsent')
+                    order(True)
+                call('show_main',boot=False)
+                strip.wait_for_timeout(350)
+                assert user.GetForegroundWindow()!=handle
+                order(False)
                 check_desktop()
-                print('PASS ordinary window above widget even after attempted raise')
+                call('plugin:window|hide',label='main')
+                strip.wait_for_timeout(200)
+                print('PASS behind both apps, activated above both, then behind both',flush=True)
             finally:cover.destroy()
         check_cover()
         pin=strip.locator('.pin')
@@ -243,6 +296,8 @@ with tempfile.TemporaryDirectory(prefix='kojoo-strip-') as temp, sync_playwright
         strip.get_by_text('回复',exact=True).click()
         expect(strip.locator('select')).to_have_value('2')
         strip.locator('textarea').fill('unsent')
+        check_cover(editing=True)
+        expect(strip.locator('textarea')).to_have_value('unsent')
         if os.environ.get('KOJOO_TEST_GLASS'):
             from PIL import ImageChops
             pane=tk.Tk()
@@ -253,7 +308,7 @@ with tempfile.TemporaryDirectory(prefix='kojoo-strip-') as temp, sync_playwright
                 pane.update()
                 bg=user.GetAncestor(pane.winfo_id(),2)
                 user.SetWindowPos(bg,handle,0,0,0,0,19)
-                user.SetForegroundWindow(handle)
+                call('plugin:window|set_focus',label='capsule')
                 field=strip.locator('textarea')
                 field.click()
                 field.fill('你好，周末的拍摄时间已经确认。\n下午三点在门口见。')

@@ -185,8 +185,41 @@ fn frameless_strip(strip: &tauri::WebviewWindow) {
                 WS_EX_DLGMODALFRAME | WS_EX_APPWINDOW | WS_EX_TOPMOST).0) | WS_EX_TOOLWINDOW.0
         } else { bits }
     }
+    const SYNC_STRIP_ORDER: u32 = WM_APP + 0x4B4;
+    unsafe fn active(h: HWND) -> bool {
+        let front = GetForegroundWindow();
+        front == h || (!front.0.is_null() && GetAncestor(front, GA_ROOTOWNER) == h)
+    }
     unsafe extern "system" fn hook(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
         match msg {
+            // Watch top-level activation, not WebView focus: moving between
+            // fields in a draft must not send the whole strip to the desktop.
+            WM_ACTIVATE => {
+                let result = DefSubclassProc(h, msg, wp, lp);
+                let _ = PostMessageW(Some(h), SYNC_STRIP_ORDER, WPARAM(0), LPARAM(0));
+                return result;
+            }
+            SYNC_STRIP_ORDER => {
+                // Check after Windows finishes switching. A delayed deactivation
+                // must not bury a strip the user has already clicked again.
+                let order = if active(h) { HWND_TOP } else { HWND_BOTTOM };
+                let _ = SetWindowPos(h, Some(order), 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                return LRESULT(0);
+            }
+            WM_WINDOWPOSCHANGING if lp.0 != 0 => {
+                let pos = &mut *(lp.0 as *mut WINDOWPOS);
+                if pos.flags.contains(SWP_SHOWWINDOW) {
+                    pos.flags |= SWP_NOACTIVATE;
+                    pos.flags &= !SWP_NOZORDER;
+                    pos.hwndInsertAfter = HWND_BOTTOM;
+                }
+                // A background show or layout change may not raise the strip.
+                // Leave normal mouse activation and its original click intact.
+                if pos.flags.contains(SWP_NOACTIVATE) && !pos.flags.contains(SWP_NOZORDER) && !active(h) {
+                    pos.hwndInsertAfter = HWND_BOTTOM;
+                }
+            }
             WM_STYLECHANGING if lp.0 != 0 => {
                 let s = &mut *(lp.0 as *mut STYLESTRUCT);
                 s.styleNew = style(wp.0 as i32, s.styleNew);
@@ -205,8 +238,7 @@ fn frameless_strip(strip: &tauri::WebviewWindow) {
                 let bits = GetWindowLongW(h, index) as u32;
                 SetWindowLongW(h, index, style(index.0, bits) as i32);
             }
-            // Start at the bottom of the application stack. Tao's always_on_bottom
-            // keeps the same order when activated, resized, moved, or shown again.
+            // Stay below regular applications until the user activates the strip.
             let _ = SetWindowPos(h, Some(HWND_BOTTOM), 0, 0, 0, 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         }
@@ -615,7 +647,7 @@ pub fn run() {
                         .additional_browser_args(&args)
                         .inner_size(360., 62.).decorations(false).resizable(false)
                         .maximizable(false).minimizable(false)
-                        .skip_taskbar(true).always_on_bottom(true).focused(false)
+                        .skip_taskbar(true).focused(false)
                         .visible(false).transparent(true).shadow(false);
                     if test_instance || portable {
                         strip = strip.data_directory(dir.join("webview"));
